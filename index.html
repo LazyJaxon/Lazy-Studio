@@ -1,0 +1,564 @@
+<!DOCTYPE html>
+<html>
+<body>
+<h1>Hello</h1>
+
+<script>
+alert("JS is working!");
+</script>
+
+</body>
+</html>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
+<title>Tap-to-Jump Runner</title>
+<style>
+  :root{
+    --bg1:#87CEEB; /* sky */
+    --ground:#5c4033; /* ground */
+    --player:#ff4757; /* player color */
+    --ob:#222; /* obstacle color */
+    --accent:#ffd166; /* coin / accent */
+    --ui:#ffffffcc;
+  }
+  html,body{
+    height:100%;
+    margin:0;
+    background: linear-gradient(180deg,var(--bg1),#cbeef8 70%);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;
+    -webkit-touch-callout:none;
+    -webkit-user-select:none;
+    -ms-user-select:none;
+    user-select:none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #gameWrap{
+    height:100vh;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    padding:10px;
+    box-sizing:border-box;
+  }
+  canvas{
+    width:100%;
+    max-width:820px;
+    height:calc(100vh - 40px);
+    max-height:640px;
+    background: transparent;
+    border-radius:14px;
+    box-shadow: 0 10px 30px rgba(10,10,20,0.12);
+    touch-action: none; /* avoid scrolling while tapping */
+  }
+  .uiTop{
+    position: absolute;
+    top:14px;
+    left:14px;
+    color:var(--ui);
+    background:rgba(0,0,0,0.18);
+    padding:6px 10px;
+    border-radius:10px;
+    font-weight:600;
+    font-size:16px;
+    pointer-events:none;
+  }
+  .uiRight{
+    position:absolute;
+    top:14px;
+    right:14px;
+    color:var(--ui);
+    background:rgba(0,0,0,0.18);
+    padding:6px 10px;
+    border-radius:10px;
+    font-weight:600;
+    font-size:16px;
+    pointer-events:none;
+  }
+  .overlay{
+    position:absolute;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    text-align:center;
+    width:100%;
+    height:100%;
+    pointer-events:none;
+  }
+  .msg{
+    background: rgba(0,0,0,0.45);
+    color: white;
+    padding:20px 26px;
+    border-radius:12px;
+    font-size:20px;
+    line-height:1.3;
+    pointer-events:auto;
+  }
+  .small{
+    font-size:14px;
+    opacity:0.9;
+    margin-top:8px;
+  }
+  .hint{
+    position:absolute;
+    bottom:18px;
+    left:50%;
+    transform:translateX(-50%);
+    color:#ffffffcc;
+    font-size:13px;
+    background:rgba(0,0,0,0.12);
+    padding:8px 12px;
+    border-radius:12px;
+    pointer-events:none;
+  }
+</style>
+</head>
+<body>
+<div id="gameWrap">
+  <div class="uiTop" id="scoreUI">Score: 0</div>
+  <div class="uiRight" id="bestUI">Best: 0</div>
+  <canvas id="game"></canvas>
+
+  <div class="overlay" id="overlay" style="display:none">
+    <div class="msg" id="overlayMsg">
+      Game Over<br>
+      <div class="small" id="overlaySub">Tap to try again</div>
+    </div>
+  </div>
+
+  <div class="hint" id="hint">Tap anywhere to jump • Hold not needed</div>
+</div>
+
+<script>
+/*
+  Tap-to-Jump Runner
+  Mobile-friendly, single-file game.
+  - Tap / Click / Touch to jump.
+  - Simple physics, obstacles, increasing difficulty.
+  - Score by survival time (distance). Best score saved to localStorage.
+*/
+
+(() => {
+  // Canvas setup (responsive to device pixel ratio)
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d', { alpha: false });
+
+  function fitCanvas() {
+    // The CSS sizes are controlled; set internal resolution to devicePixelRatio
+    const rect = canvas.getBoundingClientRect();
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
+    canvas.width = Math.round(rect.width * dpr);
+    canvas.height = Math.round(rect.height * dpr);
+    canvas.style.width = rect.width + 'px';
+    canvas.style.height = rect.height + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); // scale drawing operations
+  }
+  window.addEventListener('resize', fitCanvas);
+  fitCanvas();
+
+  // UI elements
+  const scoreUI = document.getElementById('scoreUI');
+  const bestUI = document.getElementById('bestUI');
+  const overlay = document.getElementById('overlay');
+  const overlayMsg = document.getElementById('overlayMsg');
+  const overlaySub = document.getElementById('overlaySub');
+  const hint = document.getElementById('hint');
+
+  // Game constants (tweak these to change feel)
+  const groundHeight = 90; // px
+  const gravity = 1600; // px/sec^2
+  const jumpVelocity = -600; // px/sec (negative = up)
+  const initialSpeed = 300; // horizontal speed px/sec
+  const speedIncreaseRate = 8; // px/sec per second (difficulty ramp)
+  const spawnIntervalMin = 0.9;
+  const spawnIntervalMax = 1.6;
+  const obstacleWidthMin = 28;
+  const obstacleWidthMax = 62;
+  const gapChance = 0.12; // chance to spawn a gap (pit) vs obstacle
+  const coinChance = 0.25; // chance to spawn a collectible coin with an obstacle
+
+  // Player
+  const player = {
+    x: 80,
+    y: 0,
+    w: 48,
+    h: 56,
+    vy: 0,
+    grounded: false,
+    color: getComputedStyle(document.documentElement).getPropertyValue('--player').trim() || '#ff4757',
+  };
+
+  let obstacles = [];
+  let coins = [];
+
+  // State
+  let speed = initialSpeed;
+  let lastTime = 0;
+  let spawnTimer = 0;
+  let spawnInterval = 1.2;
+  let score = 0;
+  let best = Number(localStorage.getItem('tts_best') || 0);
+  let running = false;
+  let paused = false;
+  let gameOver = false;
+
+  bestUI.textContent = 'Best: ' + Math.floor(best);
+
+  // Utility
+  function rand(min, max){ return Math.random() * (max - min) + min; }
+  function clamp(v, a, b){ return Math.max(a, Math.min(b, v)); }
+
+  // Start / reset the game
+  function startGame() {
+    obstacles = [];
+    coins = [];
+    speed = initialSpeed;
+    score = 0;
+    player.y = canvas.height / (window.devicePixelRatio||1) - groundHeight - player.h;
+    player.vy = 0;
+    player.grounded = true;
+    lastTime = performance.now();
+    spawnTimer = 0.5;
+    spawnInterval = 1.2;
+    running = true;
+    gameOver = false;
+    overlay.style.display = 'none';
+    hint.style.opacity = 0; // hide hint after start
+    window.requestAnimationFrame(loop);
+  }
+
+  // End the game
+  function endGame() {
+    running = false;
+    gameOver = true;
+    overlay.style.display = 'flex';
+    overlayMsg.innerHTML = `Game Over<br><div class="small">Score: ${Math.floor(score)} • Tap to retry</div>`;
+    if (score > best) {
+      best = Math.floor(score);
+      localStorage.setItem('tts_best', best);
+      bestUI.textContent = 'Best: ' + best;
+    }
+  }
+
+  // Spawn obstacle
+  function spawnObstacle() {
+    const canvasH = canvas.height / (window.devicePixelRatio||1);
+    const typeGap = Math.random() < gapChance;
+    if (typeGap) {
+      // Spawn a pit/gap: represent as an "empty" area by placing an obstacle that is extremely low (so player falls)
+      // We'll add a gap object with width; collision is when player x+width > gap.x and player's feet y >= ground level.
+      const gapWidth = rand(70, 170);
+      obstacles.push({
+        kind: 'gap',
+        x: canvas.width / (window.devicePixelRatio||1) + 10,
+        w: gapWidth,
+      });
+    } else {
+      // Regular obstacle (block/spike)
+      const w = rand(obstacleWidthMin, obstacleWidthMax);
+      const h = rand(34, 80);
+      const y = canvasH - groundHeight - h;
+      const kind = Math.random() < 0.18 ? 'spike' : 'block';
+      const ob = { kind, x: canvas.width / (window.devicePixelRatio||1) + 10, w, h, y };
+      obstacles.push(ob);
+      // maybe add coin above obstacle
+      if (Math.random() < coinChance) {
+        coins.push({
+          x: ob.x + ob.w / 2 - 10,
+          y: ob.y - 48,
+          r: 10,
+          collected: false,
+        });
+      }
+    }
+  }
+
+  // Input: tap / click / touch
+  function doJump() {
+    if (!running && !gameOver) {
+      startGame();
+      return;
+    }
+    if (gameOver) {
+      startGame();
+      return;
+    }
+    // If on ground, jump
+    if (player.grounded) {
+      player.vy = jumpVelocity;
+      player.grounded = false;
+      // small visual effect later...
+    }
+  }
+
+  // Attach touch and mouse events
+  function attachInput() {
+    const startHandler = (ev) => {
+      ev.preventDefault();
+      doJump();
+    };
+    // touchstart for mobile, mousedown for desktop
+    canvas.addEventListener('touchstart', startHandler, { passive: false });
+    canvas.addEventListener('mousedown', startHandler);
+    // Also allow keyboard space/up for testing on desktop
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'Space' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        doJump();
+      }
+    });
+
+    // Allow tapping overlay to restart
+    overlay.addEventListener('touchstart', (e) => { e.preventDefault(); startGame(); }, { passive:false });
+    overlay.addEventListener('mousedown', (e) => { startGame(); });
+  }
+  attachInput();
+
+  // Collision detection (AABB)
+  function rectsOverlap(ax, ay, aw, ah, bx, by, bw, bh) {
+    return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+  }
+
+  // Main game loop
+  function loop(time) {
+    if (!running) return;
+    const dt = Math.min(0.033, (time - lastTime) / 1000); // clamp dt to avoid huge jumps
+    lastTime = time;
+
+    // Update speed / difficulty
+    speed += speedIncreaseRate * dt;
+
+    // Update score by distance
+    score += speed * dt * 0.03; // scaled so score grows sensibly
+    scoreUI.textContent = 'Score: ' + Math.floor(score);
+
+    // Update player physics
+    player.vy += gravity * dt;
+    player.y += player.vy * dt;
+
+    const groundY = canvas.height / (window.devicePixelRatio||1) - groundHeight;
+    if (player.y + player.h >= groundY) {
+      player.y = groundY - player.h;
+      player.vy = 0;
+      player.grounded = true;
+    } else {
+      player.grounded = false;
+    }
+
+    // Obstacle spawning
+    spawnTimer -= dt;
+    if (spawnTimer <= 0) {
+      spawnObstacle();
+      spawnInterval = rand(spawnIntervalMin, spawnIntervalMax);
+      spawnTimer = spawnInterval;
+    }
+
+    // Move obstacles & coins left
+    for (let i = obstacles.length - 1; i >= 0; i--) {
+      const ob = obstacles[i];
+      ob.x -= speed * dt;
+      // Remove when off-screen
+      if (ob.x + (ob.w || 0) < -60) obstacles.splice(i, 1);
+    }
+    for (let i = coins.length - 1; i >= 0; i--) {
+      const c = coins[i];
+      c.x -= speed * dt;
+      if (c.x + 20 < -40) coins.splice(i, 1);
+    }
+
+    // Collision checks
+    // Player rectangle
+    const px = player.x, py = player.y, pw = player.w, ph = player.h;
+
+    // Check obstacles
+    for (let i = 0; i < obstacles.length; i++) {
+      const ob = obstacles[i];
+      if (ob.kind === 'gap') {
+        // If player is over the gap horizontally AND player's feet are at ground (not jumping above), then fall
+        const over = px + pw > ob.x && px < ob.x + ob.w;
+        if (over && player.y + player.h >= groundY - 4) {
+          // player falls into gap -> game over
+          endGame();
+          return;
+        }
+      } else if (ob.kind === 'block') {
+        if (rectsOverlap(px, py, pw, ph, ob.x, ob.y, ob.w, ob.h)) {
+          endGame();
+          return;
+        }
+      } else if (ob.kind === 'spike') {
+        // spikes are triangular, but approximate by small rect at top
+        if (rectsOverlap(px, py, pw, ph, ob.x, ob.y, ob.w, ob.h)) {
+          endGame();
+          return;
+        }
+      }
+    }
+
+    // Coins collection
+    for (let i = coins.length - 1; i >= 0; i--) {
+      const c = coins[i];
+      // player center vs coin radius
+      const cx = c.x + c.r;
+      const cy = c.y + c.r;
+      const pCenterX = px + pw / 2;
+      const pCenterY = py + ph / 2;
+      const dist2 = (pCenterX - cx) * (pCenterX - cx) + (pCenterY - cy) * (pCenterY - cy);
+      if (!c.collected && dist2 < (c.r + Math.max(pw, ph) * 0.35) ** 2) {
+        // collect coin
+        c.collected = true;
+        // small bonus score
+        score += 12;
+        coins.splice(i, 1);
+      }
+    }
+
+    // Draw frame
+    render();
+
+    // next frame
+    window.requestAnimationFrame(loop);
+  }
+
+  // Rendering function
+  function render() {
+    const w = canvas.width / (window.devicePixelRatio||1);
+    const h = canvas.height / (window.devicePixelRatio||1);
+    ctx.clearRect(0, 0, w, h);
+
+    // Sky (we used CSS background but draw parallax clouds)
+    drawParallax(w, h);
+
+    // Ground
+    const groundY = h - groundHeight;
+    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--ground').trim() || '#5c4033';
+    roundRect(ctx, 0, groundY, w, groundHeight, 0, true, false);
+
+    // Draw obstacles
+    for (let ob of obstacles) {
+      if (ob.kind === 'gap') {
+        // draw a darker crack to indicate gap
+        ctx.fillStyle = '#00000033';
+        ctx.fillRect(ob.x, groundY + 6, ob.w, 6);
+      } else if (ob.kind === 'block') {
+        ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--ob').trim() || '#222';
+        roundRect(ctx, ob.x, ob.y, ob.w, ob.h, 6, true, false);
+      } else if (ob.kind === 'spike') {
+        // draw triangle spikes
+        ctx.fillStyle = '#222';
+        const spikeCount = Math.max(2, Math.round(ob.w / 10));
+        const unit = ob.w / spikeCount;
+        ctx.beginPath();
+        for (let i = 0; i < spikeCount; i++) {
+          const sx = ob.x + i * unit;
+          ctx.moveTo(sx, ob.y + ob.h);
+          ctx.lineTo(sx + unit * 0.5, ob.y);
+          ctx.lineTo(sx + unit, ob.y + ob.h);
+        }
+        ctx.fill();
+      }
+    }
+
+    // Draw coins
+    for (let c of coins) {
+      ctx.beginPath();
+      ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#ffd166';
+      ctx.arc(c.x + c.r, c.y + c.r, c.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff88';
+      ctx.font = 'bold 10px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('ø', c.x + c.r, c.y + c.r - 1); // tiny glyph for sparkle
+    }
+
+    // Draw player (simple rectangle with face)
+    ctx.save();
+    ctx.translate(player.x, player.y);
+    // body
+    ctx.fillStyle = player.color;
+    roundRect(ctx, 0, 0, player.w, player.h, 8, true, false);
+    // eyes
+    ctx.fillStyle = '#000';
+    ctx.fillRect(player.w * 0.22, player.h * 0.28, 6, 6);
+    ctx.fillRect(player.w * 0.62, player.h * 0.28, 6, 6);
+    // smile
+    ctx.beginPath();
+    ctx.arc(player.w * 0.5, player.h * 0.62, 8, 0, Math.PI);
+    ctx.lineWidth = 2.0;
+    ctx.strokeStyle = '#00000066';
+    ctx.stroke();
+    ctx.restore();
+
+    // HUD drawn via DOM; optional small decorations done here
+    // Draw speed bar (tiny)
+    ctx.fillStyle = '#00000022';
+    ctx.fillRect(10, 10, 120, 6);
+    ctx.fillStyle = '#ffffff88';
+    const speedNorm = clamp((speed - initialSpeed) / 800, 0, 1);
+    ctx.fillRect(10, 10, 120 * speedNorm, 6);
+
+    // If game over, overlay is shown by HTML
+  }
+
+  // Small parallax background (clouds)
+  let cloudOffset = 0;
+  function drawParallax(w, h) {
+    cloudOffset += 0.2;
+    // simple moving rounded clouds
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    drawCloud(ctx, w * 0.15 + Math.sin(cloudOffset * 0.4) * 30, h * 0.18, 48);
+    drawCloud(ctx, w * 0.5 + Math.cos(cloudOffset * 0.2) * 40, h * 0.12, 62);
+    drawCloud(ctx, w * 0.82 + Math.sin(cloudOffset * 0.6) * 25, h * 0.24, 42);
+  }
+  function drawCloud(ctx, x, y, s) {
+    ctx.beginPath();
+    ctx.ellipse(x, y, s * 0.7, s * 0.4, 0, 0, Math.PI * 2);
+    ctx.ellipse(x + s * 0.4, y + 6, s * 0.5, s * 0.3, 0, 0, Math.PI * 2);
+    ctx.ellipse(x - s * 0.4, y + 2, s * 0.5, s * 0.3, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Helper to draw rounded rectangles
+  function roundRect(ctx, x, y, w, h, r, fill, stroke) {
+    if (typeof r === 'undefined') r = 6;
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+    if (fill) ctx.fill();
+    if (stroke) ctx.stroke();
+  }
+
+  // Start with a splash screen: tap to start
+  function showStart() {
+    overlay.style.display = 'flex';
+    overlayMsg.innerHTML = `Tap to Start<br><div class="small">Avoid obstacles • Collect coins</div>`;
+    gameOver = false;
+    running = false;
+    hint.style.opacity = 1;
+    // Put player on ground visually
+    player.y = canvas.height / (window.devicePixelRatio||1) - groundHeight - player.h;
+    render();
+  }
+
+  // Kick off initial render
+  showStart();
+
+  // Prevent double-tap zoom on mobile
+  let lastTouch = 0;
+  document.addEventListener('touchstart', function (e) {
+    const now = Date.now();
+    if (now - lastTouch <= 300) { e.preventDefault(); }
+    lastTouch = now;
+  }, { passive: false });
+
+})();
+</script>
+</body>
+</html>
